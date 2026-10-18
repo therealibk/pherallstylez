@@ -210,6 +210,72 @@ function renderNode(node: TipTapNode): string {
   }
 }
 
+// ── TinyMCE HTML → email-safe HTML ────────────────────────────────────────────
+
+// Formatting tags TinyMCE produces. Anything else (script, style, iframe, form,
+// comments, …) is escaped so it shows as text instead of being interpreted.
+const ALLOWED_TAGS = new Set([
+  "p", "br", "div", "span", "strong", "b", "em", "i", "u", "s", "del", "sub", "sup",
+  "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre", "code",
+  "hr", "a", "img", "table", "thead", "tbody", "tr", "th", "td",
+]);
+
+const ALLOWED_ATTRS: Record<string, Set<string>> = {
+  "*": new Set(["style", "title", "align"]),
+  a: new Set(["href", "target"]),
+  img: new Set(["src", "alt", "width", "height"]),
+  td: new Set(["colspan", "rowspan"]),
+  th: new Set(["colspan", "rowspan"]),
+};
+
+const URL_ATTRS = new Set(["href", "src"]);
+
+function decodeEntities(str: string): string {
+  return str
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);?/g, (_, dec: string) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&colon;/gi, ":")
+    .replace(/&amp;/gi, "&");
+}
+
+function sanitizeAttrs(tag: string, rawAttrs: string): string {
+  const out: string[] = [];
+  const attrRe = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m: RegExpExecArray | null;
+  while ((m = attrRe.exec(rawAttrs)) !== null) {
+    const name = m[1].toLowerCase();
+    if (!ALLOWED_ATTRS["*"].has(name) && !ALLOWED_ATTRS[tag]?.has(name)) continue;
+    const value = decodeEntities(m[2] ?? m[3] ?? m[4] ?? "");
+    if (URL_ATTRS.has(name) && !isSafeUrl(value.trim())) continue;
+    if (name === "style" && /expression|url\s*\(|javascript:|@import/i.test(value)) continue;
+    out.push(` ${name}="${escapeHtml(value)}"`);
+  }
+  return out.join("");
+}
+
+function sanitizeEmailHtml(html: string): string {
+  const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+  let result = "";
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(html)) !== null) {
+    // Text between tags keeps its entities; only stray angle brackets are escaped
+    result += html.slice(last, m.index).replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    last = tagRe.lastIndex;
+    const [whole, closing, rawTag, rawAttrs] = m;
+    const tag = rawTag.toLowerCase();
+    if (!ALLOWED_TAGS.has(tag)) {
+      result += escapeHtml(whole);
+    } else if (closing) {
+      result += `</${tag}>`;
+    } else {
+      result += `<${tag}${sanitizeAttrs(tag, rawAttrs)}>`;
+    }
+  }
+  result += html.slice(last).replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return result;
+}
+
 /**
  * Convert rich text content to email-safe HTML.
  * Handles TipTap JSON (legacy), raw HTML (from TinyMCE), and plain text.
@@ -227,9 +293,9 @@ export function richTextToEmailHtml(content: string): string {
     // not JSON — fall through
   }
 
-  // Raw HTML from TinyMCE — wrap in email-compatible paragraph style and pass through
+  // Raw HTML from TinyMCE — keep allowlisted formatting tags, escape everything else
   if (content.trimStart().startsWith("<") || /<[a-z][\s\S]*>/i.test(content)) {
-    return `<div style="font-size:15px;line-height:1.6;color:#374151;">${content}</div>`;
+    return `<div style="font-size:15px;line-height:1.6;color:#374151;">${sanitizeEmailHtml(content)}</div>`;
   }
 
   // Plain text fallback

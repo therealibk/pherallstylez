@@ -53,9 +53,16 @@ describe("NAV_ENTRIES", () => {
     expect(policies?.items).toHaveLength(6);
   });
 
-  it("Settings group has exactly 5 items", () => {
+  it("Settings group has exactly 6 items", () => {
     const settings = groups.find((g) => g.label === "Settings");
-    expect(settings?.items).toHaveLength(5);
+    expect(settings?.items.map((item) => item.label)).toEqual([
+      "Business",
+      "Booking",
+      "Payments",
+      "Notifications",
+      "SEO",
+      "Account",
+    ]);
   });
 
   it("all items have unique hrefs", () => {
