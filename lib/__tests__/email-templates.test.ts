@@ -616,3 +616,77 @@ describe("Manage-booking payment options", () => {
     expect(balance).toBe(9000);
   });
 });
+
+// ── CMS email safety: links, customer values, editor HTML ─────────────────────
+
+describe("CMS email HTML safety", () => {
+  const render = (body: string, overrides: Partial<AppointmentEmailData> = {}, subject = "Hi") => {
+    const data = { ...SAMPLE_DATA, ...overrides };
+    // No manageUrl argument, so the automatic button can't hide a missing link
+    return buildEmailFromCmsTemplate(subject, body, buildEmailVars("BOOKING_CONFIRMED", data), "Pherall");
+  };
+
+  it.each([
+    ["plain", '<p><a href="{{manage_booking_url}}">Manage</a></p>'],
+    ["URL-encoded", '<p><a href="%7B%7Bmanage_booking_url%7D%7D">Manage</a></p>'],
+  ])("keeps a link to the manage-booking variable (%s)", (_, body) => {
+    expect(render(body).html).toContain('<a href="https://example.com/manage-booking/abc123">Manage</a>');
+  });
+
+  it("keeps a manage-booking link in legacy TipTap content", () => {
+    const body = JSON.stringify({
+      type: "doc",
+      content: [{ type: "paragraph", content: [{
+        type: "text", text: "Manage", marks: [{ type: "link", attrs: { href: "{{manage_booking_url}}" } }],
+      }] }],
+    });
+    expect(render(body).html).toContain('href="https://example.com/manage-booking/abc123"');
+  });
+
+  it("does not allow a customer-entered variable as a whole link", () => {
+    const { html } = render('<a href="{{customer_name}}">x</a>', { customerFirstName: "javascript:alert(1)" });
+    expect(html).toContain("<a>x</a>");
+    expect(html).not.toContain("javascript:");
+  });
+
+  it("drops an unsafe manage-booking URL", () => {
+    const { html } = render('<a href="{{manage_booking_url}}">x</a>', { manageUrl: "javascript:alert(1)" });
+    expect(html).not.toContain("javascript:");
+  });
+
+  it("escapes HTML typed into customer fields", () => {
+    const { html } = render("<p>Hi {{customer_name}}. {{cancellation_reason_line}}</p>", {
+      customerFirstName: '<a href="https://evil.example">Win</a>',
+      cancellationReason: "<img src=x onerror=alert(1)>",
+    });
+    expect(html).not.toContain("<a href=\"https://evil.example\"");
+    expect(html).not.toContain("<img src=x");
+    expect(html).toContain("&lt;a href=&quot;https://evil.example&quot;&gt;Win&lt;/a&gt;");
+  });
+
+  it("keeps ordinary names readable in the body and subject", () => {
+    const { html, subject } = render("<p>{{customer_name}}</p>", { customerFirstName: "Zoë & O'Neil" }, "Hi {{customer_name}}");
+    expect(html).toContain("Zoë &amp; O'Neil");
+    expect(subject).toBe("Hi Zoë & O'Neil");
+  });
+
+  it("does not throw on an invalid character code", () => {
+    expect(() => richTextToEmailHtml('<a href="&#x110000;">x</a>')).not.toThrow();
+    expect(() => richTextToEmailHtml('<a href="&#99999999;">x</a>')).not.toThrow();
+  });
+
+  it("removes comments, even when they split a tag", () => {
+    expect(richTextToEmailHtml("<!-- note --><p>x</p>")).not.toContain("note");
+    expect(richTextToEmailHtml("<scr<!-- -->ipt>alert(1)</script>")).not.toContain("<script");
+  });
+
+  it("keeps figures and captions", () => {
+    const html = richTextToEmailHtml('<figure class="i"><img src="https://a.com/i.png"><figcaption>Cap</figcaption></figure>');
+    expect(html).toContain('<figure><img src="https://a.com/i.png"><figcaption>Cap</figcaption></figure>');
+  });
+
+  it("keeps quoted font names valid", () => {
+    const html = richTextToEmailHtml('<p style="font-family:&quot;Open Sans&quot;;">x</p>');
+    expect(html).toContain('style="font-family:&quot;Open Sans&quot;;"');
+  });
+});

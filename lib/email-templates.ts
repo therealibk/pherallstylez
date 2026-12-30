@@ -124,6 +124,17 @@ function escapeHtml(str: string): string {
     .replace(/"/g, "&quot;");
 }
 
+const MANAGE_URL_PLACEHOLDER = "{{manage_booking_url}}";
+
+/**
+ * True when a link points at the manage-booking placeholder. The editor may
+ * URL-encode the braces. Only this variable is allowed as a whole link, because
+ * the app generates its value; customer-entered variables are not.
+ */
+function isManageUrlPlaceholder(url: string): boolean {
+  return url.trim().replace(/%7B/gi, "{").replace(/%7D/gi, "}") === MANAGE_URL_PLACEHOLDER;
+}
+
 function applyMarks(text: string, marks: TipTapMark[]): string {
   let result = escapeHtml(text);
   for (const mark of marks) {
@@ -145,7 +156,9 @@ function applyMarks(text: string, marks: TipTapMark[]): string {
         break;
       case "link": {
         const href = String(mark.attrs?.["href"] ?? "");
-        if (isSafeUrl(href)) {
+        if (isManageUrlPlaceholder(href)) {
+          result = `<a href="${MANAGE_URL_PLACEHOLDER}" style="color:#1a1a1a;text-decoration:underline;">${result}</a>`;
+        } else if (isSafeUrl(href)) {
           result = `<a href="${escapeHtml(href)}" style="color:#1a1a1a;text-decoration:underline;">${result}</a>`;
         }
         break;
@@ -212,12 +225,13 @@ function renderNode(node: TipTapNode): string {
 
 // ── TinyMCE HTML → email-safe HTML ────────────────────────────────────────────
 
-// Formatting tags TinyMCE produces. Anything else (script, style, iframe, form,
-// comments, …) is escaped so it shows as text instead of being interpreted.
+// Formatting tags TinyMCE produces. Anything else (script, style, iframe, form, …)
+// is escaped so it shows as text instead of being interpreted. Comments are removed.
 const ALLOWED_TAGS = new Set([
   "p", "br", "div", "span", "strong", "b", "em", "i", "u", "s", "del", "sub", "sup",
   "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre", "code",
-  "hr", "a", "img", "table", "thead", "tbody", "tr", "th", "td",
+  "hr", "a", "img", "figure", "figcaption",
+  "table", "caption", "thead", "tbody", "tfoot", "tr", "th", "td",
 ]);
 
 const ALLOWED_ATTRS: Record<string, Set<string>> = {
@@ -230,11 +244,18 @@ const ALLOWED_ATTRS: Record<string, Set<string>> = {
 
 const URL_ATTRS = new Set(["href", "src"]);
 
+function codePointToString(code: number): string {
+  // String.fromCodePoint throws above U+10FFFF, which would stop the email sending
+  return code <= 0x10ffff ? String.fromCodePoint(code) : "\uFFFD";
+}
+
 function decodeEntities(str: string): string {
   return str
-    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);?/g, (_, dec: string) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => codePointToString(parseInt(hex, 16)))
+    .replace(/&#(\d+);?/g, (_, dec: string) => codePointToString(parseInt(dec, 10)))
     .replace(/&colon;/gi, ":")
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
     .replace(/&amp;/gi, "&");
 }
 
@@ -246,6 +267,10 @@ function sanitizeAttrs(tag: string, rawAttrs: string): string {
     const name = m[1].toLowerCase();
     if (!ALLOWED_ATTRS["*"].has(name) && !ALLOWED_ATTRS[tag]?.has(name)) continue;
     const value = decodeEntities(m[2] ?? m[3] ?? m[4] ?? "");
+    if (name === "href" && isManageUrlPlaceholder(value)) {
+      out.push(` href="${MANAGE_URL_PLACEHOLDER}"`);
+      continue;
+    }
     if (URL_ATTRS.has(name) && !isSafeUrl(value.trim())) continue;
     if (name === "style" && /expression|url\s*\(|javascript:|@import/i.test(value)) continue;
     out.push(` ${name}="${escapeHtml(value)}"`);
@@ -253,7 +278,8 @@ function sanitizeAttrs(tag: string, rawAttrs: string): string {
   return out.join("");
 }
 
-function sanitizeEmailHtml(html: string): string {
+function sanitizeEmailHtml(rawHtml: string): string {
+  const html = rawHtml.replace(/<!--[\s\S]*?-->/g, "");
   const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
   let result = "";
   let last = 0;
@@ -480,7 +506,13 @@ export function buildEmailFromCmsTemplate(
 ): { subject: string; html: string } {
   const subject = substituteVariables(cmsSubject, vars);
   const rawHtml = richTextToEmailHtml(cmsBody);
-  const bodyHtml = substituteVariables(rawHtml, vars);
+  // Values such as customer_name are typed by customers, so escape them for HTML.
+  // The subject is plain text and must not be escaped.
+  const htmlVars = Object.fromEntries(
+    Object.entries(vars).map(([key, value]) => [key, escapeHtml(value ?? "")]),
+  ) as EmailVars;
+  if (!isSafeUrl(vars.manage_booking_url ?? "")) htmlVars.manage_booking_url = "";
+  const bodyHtml = substituteVariables(rawHtml, htmlVars);
   const link = manageUrl && isSafeUrl(manageUrl)
     ? manageLink(manageUrl, buttonColor ?? undefined, buttonTextColor ?? undefined)
     : "";
